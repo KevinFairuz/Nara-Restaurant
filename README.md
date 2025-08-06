@@ -6,18 +6,18 @@ Ini adalah aplikasi web Next.js yang dirancang untuk manajemen restoran. Aplikas
 
 Proyek ini dibangun menggunakan teknologi modern berikut:
 
-- **Framework:** [Next.js](https://nextjs.org/) - Framework React untuk aplikasi web sisi server (SSR) dan statis (SSG).
-- **Bahasa:** [TypeScript](https://www.typescriptlang.org/) - Superset JavaScript yang menambahkan tipe statis.
+- **Framework:** [Next.js](https://nextjs.org/) (v14.2.3) - Framework React untuk aplikasi web sisi server (SSR) dan statis (SSG).
+- **Bahasa:** [TypeScript](https://www.typescriptlang.org/) (v5.x) - Superset JavaScript yang menambahkan tipe statis.
 - **Styling:** [Tailwind CSS](https://tailwindcss.com/) - Framework CSS utility-first untuk desain antarmuka yang cepat.
 - **UI Components:** [Shadcn/ui](https://ui.shadcn.com/) - Kumpulan komponen UI yang dapat digunakan kembali.
 - **Database:** [Neon](https://neon.tech/) - Database PostgreSQL serverless.
-- **ORM:** [Drizzle ORM](https://orm.drizzle.team/) - ORM TypeScript untuk berinteraksi dengan database SQL.
+- **ORM:** [Prisma](https://www.prisma.io/) (v6.13.0) - ORM modern untuk Node.js dan TypeScript.
 
 ## Prasyarat
 
 Pastikan perangkat Anda telah terinstal perangkat lunak berikut:
 
-- [Node.js](https://nodejs.org/en) (v18 atau lebih baru)
+- [Node.js](https://nodejs.org/en) (v18.x atau lebih baru)
 - [npm](https://www.npmjs.com/) (biasanya terinstal bersama Node.js)
 - [Docker](https://www.docker.com/products/docker-desktop/) (opsional, untuk menjalankan via container)
 
@@ -59,15 +59,28 @@ DATABASE_URL="MASUKKAN_CONNECTION_STRING_NEON_ANDA_DI_SINI"
 
 Ganti `MASUKKAN_CONNECTION_STRING_NEON_ANDA_DI_SINI` dengan URL koneksi yang Anda dapatkan dari Neon.
 
-### 5. Setup Database (Membuat Tabel dan Seed Data)
+### 5. Setup Database (Migrasi dan Seed Data)
 
-Jalankan skrip SQL untuk membuat tabel dan mengisi data awal (seed) ke dalam database Anda. Proyek ini sudah menyediakan skrip untuk melakukannya.
+Proyek ini menggunakan Prisma untuk manajemen skema database. Ikuti langkah-langkah berikut untuk menyiapkan database Anda:
 
-```bash
-npm run db:seed
-```
+1.  **Jalankan Migrasi Prisma:**
+    Perintah ini akan membuat tabel database berdasarkan skema Prisma Anda (`prisma/schema.prisma`).
+    ```bash
+    npx prisma migrate dev --name init
+    ```
+    *Catatan: `--name init` adalah nama migrasi awal. Anda bisa menggantinya dengan nama yang lebih deskriptif jika Anda membuat migrasi baru.* 
 
-Perintah ini akan mengeksekusi file-file `.sql` yang ada di dalam direktori `scripts/` secara berurutan.
+2.  **Hasilkan Klien Prisma:**
+    Perintah ini menghasilkan klien Prisma yang digunakan aplikasi untuk berinteraksi dengan database.
+    ```bash
+    npx prisma generate
+    ```
+
+3.  **Isi Data Awal (Seed Data):**
+    Jalankan skrip seed untuk mengisi database dengan data awal yang diperlukan (misalnya, pengguna admin, item menu default).
+    ```bash
+    npm run db:seed
+    ```
 
 ## Menjalankan Aplikasi
 
@@ -83,14 +96,24 @@ Buka browser Anda dan akses [http://localhost:3000](http://localhost:3000).
 
 Anda dapat login ke aplikasi menggunakan kredensial default yang telah ditambahkan melalui proses seeding data.
 
-- **Username:** `admin`
-- **Password:** `admin123`
+- **Admin:**
+  - Username: `admin`
+  - Password: `admin123`
+- **Waiter:**
+  - Username: `waiter1`
+  - Password: `waiter123`
+- **Cook:**
+  - Username: `cook1`
+  - Password: `cook123`
+- **Cashier:**
+  - Username: `cashier1`
+  - Password: `cashier123`
 
-*Catatan: Kredensial ini kemungkinan diatur di dalam file `scripts/02-seed-data.sql`. Anda dapat mengubahnya di sana sebelum menjalankan `npm run db:seed` jika diperlukan.*
+*Catatan: Kredensial ini kemungkinan diatur di dalam file `prisma/seed.ts`. Anda dapat mengubahnya di sana sebelum menjalankan `npm run db:seed` jika diperlukan.*
 
 ### Menambahkan Pengguna Baru
 
-Untuk saat ini, cara termudah untuk menambahkan pengguna baru adalah dengan menambahkan perintah `INSERT` baru ke dalam file `scripts/02-seed-data.sql` dan menjalankan ulang proses seeding.
+Untuk saat ini, cara termudah untuk menambahkan pengguna baru adalah dengan menambahkan perintah `INSERT` baru ke dalam file `prisma/seed.ts` dan menjalankan ulang proses seeding.
 
 ## Setup dengan Docker (Opsional)
 

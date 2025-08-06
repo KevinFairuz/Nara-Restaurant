@@ -79,8 +79,8 @@ async function main() {
     })
   }
 
-  // Create a sample user
-  console.log("Creating sample user...")
+  // Create sample users
+  console.log("Creating sample users...")
   await prisma.users.upsert({
     where: { username: "admin" },
     update: {},
@@ -89,6 +89,39 @@ async function main() {
       password_hash: "hashed_password_here", // In real app, use bcrypt
       role: "admin",
       full_name: "Administrator"
+    },
+  })
+
+  await prisma.users.upsert({
+    where: { username: "waiter1" },
+    update: {},
+    create: {
+      username: "waiter1",
+      password_hash: "waiter123", // In real app, use bcrypt
+      role: "waiter",
+      full_name: "Waiter One"
+    },
+  })
+
+  await prisma.users.upsert({
+    where: { username: "cook1" },
+    update: {},
+    create: {
+      username: "cook1",
+      password_hash: "cook123", // In real app, use bcrypt
+      role: "cook",
+      full_name: "Cook One"
+    },
+  })
+
+  await prisma.users.upsert({
+    where: { username: "cashier1" },
+    update: {},
+    create: {
+      username: "cashier1",
+      password_hash: "cashier123", // In real app, use bcrypt
+      role: "cashier",
+      full_name: "Cashier One"
     },
   })
 
