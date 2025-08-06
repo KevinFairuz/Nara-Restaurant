@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { sql } from "@/lib/db"
+import { db } from "@/lib/db"
 
 // Get loyalty transactions
 export async function GET(request: NextRequest) {
@@ -7,24 +7,28 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url)
     const customerId = searchParams.get("customer_id")
 
-    let queryText = `
-      SELECT lt.*, c.name as customer_name, o.id as order_number
-      FROM loyalty_transactions lt
-      JOIN customers c ON lt.customer_id = c.id
-      LEFT JOIN orders o ON lt.order_id = o.id
-    `
-
-    const queryParams = []
+    const whereClause: any = {}
     if (customerId) {
-      queryText += ` WHERE lt.customer_id = $1`
-      queryParams.push(customerId)
+      whereClause.customer_id = Number(customerId)
     }
 
-    queryText += ` ORDER BY lt.created_at DESC LIMIT 100`
+    const transactions = await db.loyalty_transaction.findMany({
+      where: whereClause,
+      include: {
+        customer: { select: { name: true } },
+        order: { select: { id: true } },
+      },
+      orderBy: { created_at: "desc" },
+      take: 100,
+    })
 
-    const transactions = await sql.unsafe(queryText, queryParams)
+    const formattedTransactions = transactions.map((lt) => ({
+      ...lt,
+      customer_name: lt.customer.name,
+      order_number: lt.order?.id || null,
+    }))
 
-    return NextResponse.json({ transactions })
+    return NextResponse.json({ transactions: formattedTransactions })
   } catch (error) {
     console.error("Error fetching loyalty transactions:", error)
     return NextResponse.json({ error: "Failed to fetch loyalty transactions" }, { status: 500 })
@@ -37,29 +41,34 @@ export async function POST(request: NextRequest) {
     const { customer_id, order_id, points_earned, points_redeemed, transaction_type, description } =
       await request.json()
 
-    // Start transaction
-    await sql`BEGIN`
+    const newTransaction = await db.$transaction(async (prisma) => {
+      // Add loyalty transaction
+      const transaction = await prisma.loyalty_transaction.create({
+        data: {
+          customer_id: Number(customer_id),
+          order_id: order_id ? Number(order_id) : null,
+          points_earned: points_earned || 0,
+          points_redeemed: points_redeemed || 0,
+          transaction_type,
+          description,
+        },
+      })
 
-    // Add loyalty transaction
-    const transactionResult = await sql`INSERT INTO loyalty_transactions (customer_id, order_id, points_earned, points_redeemed, transaction_type, description)
-       VALUES (${customer_id}, ${order_id}, ${points_earned || 0}, ${points_redeemed || 0}, ${transaction_type}, ${description})
-       RETURNING *`
+      // Update customer loyalty points
+      const pointsChange = (points_earned || 0) - (points_redeemed || 0)
+      await prisma.customer.update({
+        where: { id: Number(customer_id) },
+        data: { loyalty_points: { increment: pointsChange }, updated_at: new Date() },
+      })
 
-    // Update customer loyalty points
-    const pointsChange = (points_earned || 0) - (points_redeemed || 0)
-    await sql`UPDATE customers 
-       SET loyalty_points = loyalty_points + ${pointsChange}, updated_at = CURRENT_TIMESTAMP
-       WHERE id = ${customer_id}`
-
-    // Commit transaction
-    await sql`COMMIT`
+      return transaction
+    })
 
     return NextResponse.json({
       message: "Loyalty transaction recorded successfully",
-      transaction: transactionResult[0],
+      transaction: newTransaction,
     })
   } catch (error) {
-    await query("ROLLBACK")
     console.error("Error recording loyalty transaction:", error)
     return NextResponse.json({ error: "Failed to record loyalty transaction" }, { status: 500 })
   }

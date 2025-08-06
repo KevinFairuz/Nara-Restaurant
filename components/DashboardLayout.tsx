@@ -9,6 +9,7 @@ import { AppSidebar } from "@/components/app-sidebar"
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar"
 import { Separator } from "@/components/ui/separator"
 import { NotificationCenter } from "@/components/notifications"
+import { Button } from "@/components/ui/button"
 
 interface DashboardLayoutProps {
   children: React.ReactNode
@@ -59,6 +60,9 @@ export default function DashboardLayout({ children, title = "Dashboard" }: Dashb
             </p>
           </div>
           <NotificationCenter />
+          <Button onClick={() => router.push('/dashboard/payment')}>
+            Go to Payment
+          </Button>
         </header>
         <main className="flex-1 overflow-auto">{children}</main>
       </SidebarInset>

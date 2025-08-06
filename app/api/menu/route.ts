@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { sql } from "@/lib/db"
+import { db } from "@/lib/db"
 import { normalizeCategory, type MenuItem, type MenuApiResponse, type ApiError } from "@/lib/constants"
 
 // Get menu items with search and category filtering
@@ -13,86 +13,33 @@ export async function GET(request: NextRequest) {
     // Normalize category parameter
     const normalizedCategory = categoryParam && categoryParam !== "all"
       ? normalizeCategory(categoryParam)
-      : null
+      : undefined
 
-    let menu: any[]
+    const whereClause: any = {}
 
-    // Handle different filtering scenarios with proper Neon SQL syntax
-    if (normalizedCategory && search) {
-      // Both category and search filters
-      const searchPattern = `%${search.toLowerCase()}%`
-      menu = await sql`
-        SELECT * FROM menu_items
-        WHERE category = ${normalizedCategory}
-        AND (LOWER(name) LIKE ${searchPattern}
-             OR LOWER(description) LIKE ${searchPattern}
-             OR LOWER(ingredients) LIKE ${searchPattern})
-        ${availableOnly ? sql`AND is_available = true AND stock > 0` : sql``}
-        ORDER BY
-          CASE category
-            WHEN 'Appetizer' THEN 1
-            WHEN 'Main Course' THEN 2
-            WHEN 'Dessert' THEN 3
-            WHEN 'Beverage' THEN 4
-            WHEN 'Snack' THEN 5
-            ELSE 6
-          END,
-          name ASC
-      `
-    } else if (normalizedCategory) {
-      // Only category filter
-      menu = await sql`
-        SELECT * FROM menu_items
-        WHERE category = ${normalizedCategory}
-        ${availableOnly ? sql`AND is_available = true AND stock > 0` : sql``}
-        ORDER BY
-          CASE category
-            WHEN 'Appetizer' THEN 1
-            WHEN 'Main Course' THEN 2
-            WHEN 'Dessert' THEN 3
-            WHEN 'Beverage' THEN 4
-            WHEN 'Snack' THEN 5
-            ELSE 6
-          END,
-          name ASC
-      `
-    } else if (search) {
-      // Only search filter
-      const searchPattern = `%${search.toLowerCase()}%`
-      menu = await sql`
-        SELECT * FROM menu_items
-        WHERE (LOWER(name) LIKE ${searchPattern}
-               OR LOWER(description) LIKE ${searchPattern}
-               OR LOWER(ingredients) LIKE ${searchPattern})
-        ${availableOnly ? sql`AND is_available = true AND stock > 0` : sql``}
-        ORDER BY
-          CASE category
-            WHEN 'Appetizer' THEN 1
-            WHEN 'Main Course' THEN 2
-            WHEN 'Dessert' THEN 3
-            WHEN 'Beverage' THEN 4
-            WHEN 'Snack' THEN 5
-            ELSE 6
-          END,
-          name ASC
-      `
-    } else {
-      // No filters
-      menu = await sql`
-        SELECT * FROM menu_items
-        ${availableOnly ? sql`WHERE is_available = true AND stock > 0` : sql``}
-        ORDER BY
-          CASE category
-            WHEN 'Appetizer' THEN 1
-            WHEN 'Main Course' THEN 2
-            WHEN 'Dessert' THEN 3
-            WHEN 'Beverage' THEN 4
-            WHEN 'Snack' THEN 5
-            ELSE 6
-          END,
-          name ASC
-      `
+    if (normalizedCategory) {
+      whereClause.category = normalizedCategory
     }
+
+    if (search) {
+      whereClause.OR = [
+        { name: { contains: search, mode: "insensitive" } },
+        { description: { contains: search, mode: "insensitive" } },
+        { ingredients: { contains: search, mode: "insensitive" } },
+      ]
+    }
+
+    if (availableOnly) {
+      whereClause.is_available = true
+      whereClause.stock = { gt: 0 }
+    }
+
+    const menu = await db.menu_items.findMany({
+      where: whereClause,
+      orderBy: {
+        name: "asc",
+      },
+    })
 
     const response: MenuApiResponse = {
       menu: menu as MenuItem[]
@@ -121,7 +68,7 @@ export async function PUT(request: NextRequest) {
     }
 
     // Normalize category if provided
-    const normalizedCategory = category ? normalizeCategory(category) : null
+    const normalizedCategory = category ? normalizeCategory(category) : undefined
     if (category && !normalizedCategory) {
       const errorResponse: ApiError = {
         error: "Invalid category",
@@ -130,21 +77,24 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json(errorResponse, { status: 400 })
     }
 
-    const result = await sql`UPDATE menu_items
-       SET name = ${name}, description = ${description}, price = ${price}, stock = ${stock},
-           is_available = ${is_available}, category = ${normalizedCategory || category},
-           ingredients = ${ingredients}, photo_url = ${photo_url}, updated_at = CURRENT_TIMESTAMP
-       WHERE id = ${id}
-       RETURNING *`
-
-    if (result.length === 0) {
-      const errorResponse: ApiError = { error: "Menu item not found" }
-      return NextResponse.json(errorResponse, { status: 404 })
-    }
+    const updatedItem = await db.menu_items.update({
+      where: { id: Number(id) },
+      data: {
+        name,
+        description,
+        price,
+        stock,
+        is_available,
+        category: normalizedCategory || category,
+        ingredients,
+        photo_url,
+        updated_at: new Date(),
+      },
+    })
 
     return NextResponse.json({
       message: "Menu updated successfully",
-      item: result[0],
+      item: updatedItem,
     })
   } catch (error) {
     console.error("Error updating menu:", error)
@@ -191,13 +141,22 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(errorResponse, { status: 400 })
     }
 
-    const result = await sql`INSERT INTO menu_items (name, description, price, stock, category, ingredients, photo_url, is_available)
-       VALUES (${name}, ${description || null}, ${price}, ${stock || 0}, ${normalizedCategory}, ${ingredients || null}, ${photo_url || null}, true)
-       RETURNING *`
+    const newItem = await db.menu_items.create({
+      data: {
+        name,
+        description,
+        price,
+        stock: stock || 0,
+        category: normalizedCategory,
+        ingredients,
+        photo_url,
+        is_available: true,
+      },
+    })
 
     return NextResponse.json({
       message: "Menu item added successfully",
-      item: result[0],
+      item: newItem,
     })
   } catch (error) {
     console.error("Error adding menu item:", error)
@@ -225,11 +184,16 @@ export async function DELETE(request: NextRequest) {
     const { id } = await request.json()
 
     // Check if menu item is used in any pending orders
-    const orderCheck = await sql`SELECT COUNT(*) as count FROM order_items oi 
-       JOIN orders o ON oi.order_id = o.id 
-       WHERE oi.menu_item_id = ${id} AND o.status IN ('pending', 'processing')`
+    const orderCheck = await db.order_items.count({
+      where: {
+        menu_item_id: Number(id),
+        orders: {
+          status: { in: ["pending", "processing"] },
+        },
+      },
+    })
 
-    if (orderCheck[0].count > 0) {
+    if (orderCheck > 0) {
       return NextResponse.json(
         {
           error: "Cannot delete menu item that is in pending orders",
@@ -238,11 +202,9 @@ export async function DELETE(request: NextRequest) {
       )
     }
 
-    const result = await sql`DELETE FROM menu_items WHERE id = ${id} RETURNING *`
-
-    if (result.length === 0) {
-      return NextResponse.json({ error: "Menu item not found" }, { status: 404 })
-    }
+    const deletedItem = await db.menu_items.delete({
+      where: { id: Number(id) },
+    })
 
     return NextResponse.json({
       message: "Menu item deleted successfully",

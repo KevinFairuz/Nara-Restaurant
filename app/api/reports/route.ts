@@ -1,67 +1,120 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { sql } from "@/lib/db"
+import { db } from "@/lib/db"
+import { startOfDay, endOfDay, startOfWeek, endOfWeek, startOfMonth, endOfMonth } from 'date-fns'
 
 // P-06: Generate revenue reports (Cashier creates reports)
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url)
     const period = searchParams.get("period") || "daily"
-    const date = searchParams.get("date") || new Date().toISOString().split("T")[0]
+    const dateParam = searchParams.get("date") || new Date().toISOString().split("T")[0]
+    const queryDate = new Date(dateParam)
 
-    let dateFilter
+    let startDate: Date
+    let endDate: Date
+
     switch (period) {
       case "daily":
-        dateFilter = `DATE(transaction_date) = DATE($1)`
+        startDate = startOfDay(queryDate)
+        endDate = endOfDay(queryDate)
         break
       case "weekly":
-        dateFilter = `DATE_PART('week', transaction_date) = DATE_PART('week', DATE($1)) 
-                     AND DATE_PART('year', transaction_date) = DATE_PART('year', DATE($1))`
+        startDate = startOfWeek(queryDate, { weekStartsOn: 1 }) // Monday
+        endDate = endOfWeek(queryDate, { weekStartsOn: 1 })
         break
       case "monthly":
-        dateFilter = `DATE_PART('month', transaction_date) = DATE_PART('month', DATE($1)) 
-                     AND DATE_PART('year', transaction_date) = DATE_PART('year', DATE($1))`
+        startDate = startOfMonth(queryDate)
+        endDate = endOfMonth(queryDate)
         break
       default:
-        dateFilter = `DATE(transaction_date) = DATE($1)`
+        startDate = startOfDay(queryDate)
+        endDate = endOfDay(queryDate)
     }
 
-    // Get total revenue
-    const revenueResult = await sql.unsafe<any[]>(`SELECT COALESCE(SUM(amount), 0) as total_revenue, COUNT(*) as total_orders
-       FROM transactions
-       WHERE ${dateFilter}`, [date])
+    // Get total revenue and total orders
+    const revenueData = await db.payment.aggregate({
+      _sum: { amount: true },
+      _count: { id: true },
+      where: {
+        created_at: {
+          gte: startDate,
+          lte: endDate,
+        },
+      },
+    })
 
-    const totalRevenue = revenueResult[0].total_revenue
-    const totalOrders = revenueResult[0].total_orders
+    const totalRevenue = revenueData._sum.amount || 0
+    const totalOrders = revenueData._count.id || 0
     const averageOrderValue = totalOrders > 0 ? totalRevenue / totalOrders : 0
 
     // Get top selling items
-    const topSellingItems = await sql.unsafe<any[]>(`SELECT mi.name, SUM(oi.quantity) as quantity, SUM(oi.price * oi.quantity) as revenue
-       FROM order_items oi
-       JOIN menu_items mi ON oi.menu_item_id = mi.id
-       JOIN orders o ON oi.order_id = o.id
-       JOIN transactions t ON o.id = t.order_id
-       WHERE ${dateFilter}
-       GROUP BY mi.name
-       ORDER BY quantity DESC
-       LIMIT 5`, [date])
+    const topSellingItems = await db.order_item.groupBy({
+      by: ["menu_item_id"],
+      _sum: { quantity: true },
+      _count: { order_id: true },
+      _avg: { price: true }, // To calculate revenue per item
+      where: {
+        order: {
+          created_at: {
+            gte: startDate,
+            lte: endDate,
+          },
+        },
+      },
+      orderBy: {
+        _sum: { quantity: "desc" },
+      },
+      take: 5,
+    })
 
-    // Get hourly sales
-    const hourlySales = await sql.unsafe<any[]>(`SELECT 
-         TO_CHAR(t.transaction_date, 'HH24:00') as hour,
-         COUNT(DISTINCT t.id) as orders,
-         SUM(t.amount) as revenue
-       FROM transactions t
-       WHERE ${dateFilter}
-       GROUP BY TO_CHAR(t.transaction_date, 'HH24:00')
-       ORDER BY hour`, [date])
+    const topSellingItemsWithNames = await Promise.all(
+      topSellingItems.map(async (item) => {
+        const menuItem = await db.menu_item.findUnique({
+          where: { id: item.menu_item_id },
+          select: { name: true, category: true },
+        })
+        return {
+          name: menuItem?.name || "Unknown",
+          category: menuItem?.category || "Unknown",
+          quantity: item._sum.quantity || 0,
+          revenue: (item._sum.quantity || 0) * (item._avg.price || 0),
+        }
+      }),
+    )
+
+    // Get hourly sales (fetch all payments for the period and group in memory)
+    const paymentsForHourly = await db.payment.findMany({
+      where: {
+        created_at: {
+          gte: startDate,
+          lte: endDate,
+        },
+      },
+      select: {
+        created_at: true,
+        amount: true,
+      },
+    })
+
+    const hourlySalesMap = new Map<string, { orders: number; revenue: number }>()
+
+    paymentsForHourly.forEach((payment) => {
+      const hour = payment.created_at.getHours().toString().padStart(2, '0') + ':00'
+      const current = hourlySalesMap.get(hour) || { orders: 0, revenue: 0 }
+      hourlySalesMap.set(hour, { orders: current.orders + 1, revenue: current.revenue + payment.amount })
+    })
+
+    const hourlySales = Array.from(hourlySalesMap.entries())
+      .sort(([hourA], [hourB]) => hourA.localeCompare(hourB))
+      .map(([hour, data]) => ({ hour, orders: data.orders, revenue: data.revenue }))
 
     const reportData = {
       period,
-      date,
+      date: dateParam,
       total_revenue: totalRevenue,
       total_orders: totalOrders,
       average_order_value: averageOrderValue,
-      top_selling_items: topSellingItems,
+      top_selling_items: topSellingItemsWithNames,
       hourly_sales: hourlySales,
     }
 

@@ -12,9 +12,12 @@ import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { ChefHat, Users, CreditCard, BarChart3, Clock, CheckCircle, Plus, Eye, X, Search, Filter } from "lucide-react"
 import DashboardLayout from "@/components/DashboardLayout"
-import { Receipt as ReceiptComponent } from "@/components/receipt"
+import { useAuth } from "@/components/AuthContext"
+import { normalizeCategory, getCategoriesArray, type MenuItem } from "@/lib/constants"
+import { formatIDR } from "@/lib/currency"
 import { useTranslation } from "react-i18next"
-import { MENU_CATEGORIES, getCategoriesArray, type MenuItem } from "@/lib/constants"
+import { Receipt } from "@/components/receipt"
+
 
 export default function Dashboard() {
   const router = useRouter()
@@ -154,21 +157,8 @@ export default function Dashboard() {
     }
   }
 
-  const processPayment = async (orderId: number, amount: number) => {
-    try {
-      await fetch("/api/payments", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          order_id: orderId,
-          amount,
-          payment_method: "cash",
-        }),
-      })
-      fetchOrders()
-    } catch (error) {
-      console.error("Error processing payment:", error)
-    }
+  const processPayment = async (orderId: number) => {
+    router.push(`/dashboard/payment?orderId=${orderId}`)
   }
 
   const getStatusColor = (status: string) => {
@@ -374,7 +364,7 @@ export default function Dashboard() {
                         <TableCell>#{order.id}</TableCell>
                         <TableCell>{order.table_number}</TableCell>
                         <TableCell>{order.customer_name}</TableCell>
-                        <TableCell>Rp {order.total_amount?.toLocaleString()}</TableCell>
+                        <TableCell>{formatIDR(order.total_amount || 0)}</TableCell>
                         <TableCell>
                           <Badge className={`${getStatusColor(order.status)} text-white`}>
                             {order.status === "pending"
@@ -449,6 +439,14 @@ export default function Dashboard() {
                               {order.status === "processing"
                                 ? t("dashboard.cooking")
                                 : t("dashboard.start_cooking")}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="destructive"
+                              onClick={() => updateOrderStatus(order.id, "cancelled")}
+                              className="w-full"
+                            >
+                              {t("dashboard.cancel_order")}
                             </Button>
                             <Button
                               size="sm"
@@ -618,7 +616,7 @@ export default function Dashboard() {
                             
                             <div className="flex justify-between items-center">
                               <span className="text-lg font-bold text-green-600">
-                                Rp {item.price?.toLocaleString()}
+                                {formatIDR(item.price || 0)}
                               </span>
                               <Badge variant="outline" className="text-xs">
                                 {t(`dashboard.${item.category.toLowerCase().replace(' ', '_')}`)}
@@ -717,12 +715,12 @@ export default function Dashboard() {
                           </div>
                           <div className="flex gap-2">
                             <Button
-                              onClick={() => processPayment(order.id, order.total_amount)}
+                              onClick={() => processPayment(order.id)}
                               className="bg-green-600 hover:bg-green-700"
                             >
                               {t("dashboard.process_payment")}
                             </Button>
-                            <ReceiptComponent order={order} />
+                            <Receipt orderId={order.id} />
                           </div>
                         </div>
                       </Card>

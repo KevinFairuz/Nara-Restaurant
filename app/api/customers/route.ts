@@ -1,33 +1,41 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { sql } from "@/lib/db"
+import { db } from "@/lib/db"
 
 // Get customers
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url)
     const search = searchParams.get("search")
-    const limit = searchParams.get("limit") || "50"
+    const limit = Number(searchParams.get("limit")) || 50
 
-    let queryText = `
-      SELECT c.*, 
-             COUNT(o.id) as total_orders,
-             MAX(o.created_at) as last_order_date
-      FROM customers c
-      LEFT JOIN orders o ON c.id = o.customer_id
-    `
-
-    const queryParams = []
+    const whereClause: any = {}
     if (search) {
-      queryText += ` WHERE c.name ILIKE $1 OR c.phone ILIKE $1 OR c.email ILIKE $1`
-      queryParams.push(`%${search}%`)
+      whereClause.OR = [
+        { name: { contains: search, mode: "insensitive" } },
+        { phone: { contains: search, mode: "insensitive" } },
+        { email: { contains: search, mode: "insensitive" } },
+      ]
     }
 
-    queryText += ` GROUP BY c.id ORDER BY c.total_spent DESC LIMIT ${queryParams.length + 1}`
-    queryParams.push(limit)
+    const customers = await db.customer.findMany({
+      where: whereClause,
+      include: {
+        orders: {
+          select: { id: true, created_at: true },
+          orderBy: { created_at: "desc" },
+        },
+      },
+      orderBy: { total_spent: "desc" },
+      take: limit,
+    })
 
-    const customers = await sql.unsafe(queryText, queryParams)
+    const formattedCustomers = customers.map((customer) => ({
+      ...customer,
+      total_orders: customer.orders.length,
+      last_order_date: customer.orders.length > 0 ? customer.orders[0].created_at : null,
+    }))
 
-    return NextResponse.json({ customers })
+    return NextResponse.json({ customers: formattedCustomers })
   } catch (error) {
     console.error("Error fetching customers:", error)
     return NextResponse.json({ error: "Failed to fetch customers" }, { status: 500 })
@@ -41,19 +49,27 @@ export async function POST(request: NextRequest) {
 
     // Check if phone already exists
     if (phone) {
-      const existingCustomer = await sql`SELECT id FROM customers WHERE phone = ${phone}`
-      if (existingCustomer.length > 0) {
+      const existingCustomer = await db.customer.findUnique({
+        where: { phone },
+      })
+      if (existingCustomer) {
         return NextResponse.json({ error: "Phone number already exists" }, { status: 400 })
       }
     }
 
-    const result = await sql`INSERT INTO customers (name, phone, email, address, date_of_birth)
-       VALUES (${name}, ${phone}, ${email}, ${address}, ${date_of_birth})
-       RETURNING *`
+    const newCustomer = await db.customer.create({
+      data: {
+        name,
+        phone,
+        email,
+        address,
+        date_of_birth: date_of_birth ? new Date(date_of_birth) : null,
+      },
+    })
 
     return NextResponse.json({
       message: "Customer created successfully",
-      customer: result[0],
+      customer: newCustomer,
     })
   } catch (error) {
     console.error("Error creating customer:", error)
@@ -66,18 +82,21 @@ export async function PUT(request: NextRequest) {
   try {
     const { id, name, phone, email, address, date_of_birth } = await request.json()
 
-    const result = await sql`UPDATE customers 
-       SET name = ${name}, phone = ${phone}, email = ${email}, address = ${address}, date_of_birth = ${date_of_birth}, updated_at = CURRENT_TIMESTAMP
-       WHERE id = ${id}
-       RETURNING *`
-
-    if (result.length === 0) {
-      return NextResponse.json({ error: "Customer not found" }, { status: 404 })
-    }
+    const updatedCustomer = await db.customer.update({
+      where: { id: Number(id) },
+      data: {
+        name,
+        phone,
+        email,
+        address,
+        date_of_birth: date_of_birth ? new Date(date_of_birth) : null,
+        updated_at: new Date(),
+      },
+    })
 
     return NextResponse.json({
       message: "Customer updated successfully",
-      customer: result[0],
+      customer: updatedCustomer,
     })
   } catch (error) {
     console.error("Error updating customer:", error)

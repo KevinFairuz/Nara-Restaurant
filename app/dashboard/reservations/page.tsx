@@ -246,7 +246,7 @@ export default function ReservationsPage() {
               <div>
                 <CardTitle className="flex items-center gap-2">
                   <Calendar className="h-5 w-5" />
-                  {t("reservations.reservations")}
+                  {t("reservations.title")}
                 </CardTitle>
                 <CardDescription>{t("reservations.manage_table_reservations")}</CardDescription>
               </div>

@@ -64,13 +64,6 @@ const getMenuItems = (userRole: string) => {
       roles: ["admin", "cook"],
     },
 
-    // Admin/Manager items
-    {
-      title: "sidebar.staff",
-      url: "/dashboard/staff",
-      icon: Users,
-      roles: ["admin", "manager"],
-    },
     {
       title: "sidebar.manage_tables",
       url: "/dashboard/tables",

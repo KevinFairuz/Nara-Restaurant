@@ -1,44 +1,48 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { sql } from "@/lib/db"
+import { db } from "@/lib/db"
 
 export async function GET(request: NextRequest, { params }: { params: { orderId: string } }) {
   try {
     const orderId = Number.parseInt(params.orderId)
 
     // Get order details
-    const orderResult = await sql`
-      SELECT o.*, t.table_number, tr.receipt_number, tr.transaction_date, tr.payment_method
-      FROM orders o
-      LEFT JOIN tables t ON o.table_id = t.id
-      LEFT JOIN transactions tr ON o.id = tr.order_id
-      WHERE o.id = ${orderId}
-    `
+    const order = await db.orders.findUnique({
+      where: { id: orderId },
+      include: {
+        tables: true,
+        transactions: true,
+        order_items: {
+          include: {
+            menu_items: true,
+          },
+        },
+      },
+    })
 
-    if (orderResult.length === 0) {
+    if (!order) {
       return NextResponse.json({ error: "Order not found" }, { status: 404 })
     }
 
-    const order = orderResult[0]
-
-    // Get order items
-    const itemsResult = await sql`
-      SELECT oi.*, mi.name as menu_name
-      FROM order_items oi
-      JOIN menu_items mi ON oi.menu_item_id = mi.id
-      WHERE oi.order_id = ${orderId}
-    `
+    const latestTransaction = order.transactions[order.transactions.length - 1]
 
     const receipt = {
       order_id: order.id,
-      receipt_number: order.receipt_number,
-      table_number: order.table_number,
+      receipt_number: latestTransaction?.receipt_number || "N/A",
+      table_number: order.tables?.table_number,
       customer_name: order.customer_name,
-      transaction_date: order.transaction_date,
-      payment_method: order.payment_method,
-      items: itemsResult,
-      subtotal: order.total_amount,
-      tax: Math.round(order.total_amount * 0.1), // 10% tax
-      total: Math.round(order.total_amount * 1.1),
+      transaction_date: latestTransaction?.transaction_date || order.created_at,
+      payment_method: latestTransaction?.payment_method || "N/A",
+      items: order.order_items.map((item) => ({
+        id: item.id,
+        menu_name: item.menu_items.name,
+        quantity: item.quantity,
+        price: Number(item.menu_items.price),
+        subtotal: Number(item.menu_items.price) * item.quantity,
+        notes: item.notes,
+      })),
+      subtotal: Number(order.total_amount),
+      tax: Math.round(Number(order.total_amount) * 0.1), // 10% tax
+      total: Math.round(Number(order.total_amount) * 1.1),
       restaurant_info: {
         name: "Restaurant Management System",
         address: "Jl. Contoh No. 123, Jakarta",

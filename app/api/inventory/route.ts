@@ -1,22 +1,24 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { sql } from "@/lib/db"
+import { db } from "@/lib/db"
 
 // Get inventory items
 export async function GET() {
   try {
-    const inventory = await sql`
-      SELECT 
-        mi.*,
-        CASE 
-          WHEN mi.stock <= 10 THEN 'low'
-          WHEN mi.stock <= 5 THEN 'critical'
-          ELSE 'normal'
-        END as stock_status
-      FROM menu_items mi
-      ORDER BY mi.category, mi.name
-    `
+    const inventory = await db.menu_item.findMany({
+      orderBy: [{ category: "asc" }, { name: "asc" }],
+    })
 
-    return NextResponse.json({ inventory })
+    const formattedInventory = inventory.map((item) => {
+      let stock_status = "normal"
+      if (item.stock <= 5) {
+        stock_status = "critical"
+      } else if (item.stock <= 10) {
+        stock_status = "low"
+      }
+      return { ...item, stock_status }
+    })
+
+    return NextResponse.json({ inventory: formattedInventory })
   } catch (error) {
     console.error("Error fetching inventory:", error)
     return NextResponse.json({ error: "Failed to fetch inventory" }, { status: 500 })
@@ -28,25 +30,36 @@ export async function PUT(request: NextRequest) {
   try {
     const { id, stock, action } = await request.json()
 
-    let result
+    let updatedItem
 
     if (action === "set") {
-      result = await sql`UPDATE menu_items SET stock = ${stock}, updated_at = CURRENT_TIMESTAMP WHERE id = ${id} RETURNING *`
+      updatedItem = await db.menu_item.update({
+        where: { id: Number(id) },
+        data: { stock: Number(stock), updated_at: new Date() },
+      })
     } else if (action === "add") {
-      result = await sql`UPDATE menu_items SET stock = stock + ${stock}, updated_at = CURRENT_TIMESTAMP WHERE id = ${id} RETURNING *`
+      updatedItem = await db.menu_item.update({
+        where: { id: Number(id) },
+        data: { stock: { increment: Number(stock) }, updated_at: new Date() },
+      })
     } else if (action === "subtract") {
-      result = await sql`UPDATE menu_items SET stock = GREATEST(0, stock - ${stock}), updated_at = CURRENT_TIMESTAMP WHERE id = ${id} RETURNING *`
+      // Ensure stock doesn't go below zero
+      const currentItem = await db.menu_item.findUnique({ where: { id: Number(id) } })
+      if (!currentItem) {
+        return NextResponse.json({ error: "Item not found" }, { status: 404 })
+      }
+      const newStock = Math.max(0, currentItem.stock - Number(stock))
+      updatedItem = await db.menu_item.update({
+        where: { id: Number(id) },
+        data: { stock: newStock, updated_at: new Date() },
+      })
     } else {
       return NextResponse.json({ error: "Invalid action" }, { status: 400 })
     }
 
-    if (result.length === 0) {
-      return NextResponse.json({ error: "Item not found" }, { status: 404 })
-    }
-
     return NextResponse.json({
       message: "Inventory updated successfully",
-      item: result[0],
+      item: updatedItem,
     })
   } catch (error) {
     console.error("Error updating inventory:", error)

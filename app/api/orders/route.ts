@@ -1,6 +1,17 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { sql } from "@/lib/db"
-import { sendNotification } from "../notifications/route"
+import { db } from "@/lib/db"
+
+async function sendNotification(type: string, message: string, data?: any) {
+  try {
+    await fetch(`${process.env.NEXT_PUBLIC_URL}/api/notifications`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type, message, data }),
+    })
+  } catch (error) {
+    console.error("Failed to send notification:", error)
+  }
+}
 
 // Get all orders
 export async function GET(request: NextRequest) {
@@ -8,119 +19,166 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url)
     const status = searchParams.get("status")
 
-    let orders;
-
-    if (status) {
-      orders = await sql`
-        SELECT o.*, t.table_number 
-        FROM orders o
-        LEFT JOIN tables t ON o.table_id = t.id
-        WHERE o.status = ${status}
-        ORDER BY o.created_at DESC
-      `
-    } else {
-      orders = await sql`
-        SELECT o.*, t.table_number 
-        FROM orders o
-        LEFT JOIN tables t ON o.table_id = t.id
-        ORDER BY o.created_at DESC
-      `
-    }
-
-    // For each order, get its items
-    for (const order of orders) {
-      const items = await sql`
-        SELECT oi.*, mi.name as menu_name
-         FROM order_items oi
-         JOIN menu_items mi ON oi.menu_item_id = mi.id
-         WHERE oi.order_id = ${order.id}`
-      order.items = items
-    }
+    const orders = await db.orders.findMany({
+      where: status ? { status } : {},
+      include: {
+        tables: true,
+        order_items: {
+          include: {
+            menu_items: true,
+          },
+        },
+      },
+      orderBy: {
+        created_at: 'desc',
+      },
+    })
 
     return NextResponse.json({ orders })
   } catch (error) {
     console.error("Error fetching orders:", error)
-    return NextResponse.json({ error: "Failed to fetch orders" }, { status: 500 })
+    return NextResponse.json({ error: "Failed to fetch orders", details: error instanceof Error ? error.message : String(error) }, { status: 500 })
   }
 }
 
-// P-01: Create new order (Waiter takes order)
+// Create a new order
 export async function POST(request: NextRequest) {
   try {
     const { table_id, customer_name, items } = await request.json()
 
-    // Start a transaction
-    await sql`BEGIN`
-
-    // Create the order
-    const orderResult = await sql`
-      INSERT INTO orders (table_id, customer_name, status, payment_status)
-       VALUES (${table_id}, ${customer_name}, 'pending', 'unpaid')
-       RETURNING *`
-
-    const order = orderResult[0]
-
-    // Get table number
-    const tableResult = await sql`SELECT table_number FROM tables WHERE id = ${table_id}`
-    const table_number = tableResult[0].table_number
-
-    let totalAmount = 0
-
-    // Add order items
-    for (const item of items) {
-      // Check if menu item exists and is available
-      const menuItem = await sql`SELECT * FROM menu_items WHERE id = ${item.menu_item_id} AND is_available = true`
-
-      if (menuItem.length === 0) {
-        await sql`ROLLBACK`
-        return NextResponse.json({ error: `Menu item ${item.menu_item_id} not available` }, { status: 400 })
-      }
-
-      // Add order item
-      await sql`
-        INSERT INTO order_items (order_id, menu_item_id, quantity, price, status)
-         VALUES (${order.id}, ${item.menu_item_id}, ${item.quantity}, ${menuItem[0].price}, 'pending')`
-
-      // Update total amount
-      totalAmount += menuItem[0].price * item.quantity
-
-      // Update stock
-      await sql`UPDATE menu_items SET stock = stock - ${item.quantity} WHERE id = ${item.menu_item_id}`
+    // Validate required fields
+    if (!items || !Array.isArray(items) || items.length === 0) {
+      return NextResponse.json({ error: "Order items are required" }, { status: 400 })
     }
 
-    // Update order total
-    await sql`UPDATE orders SET total_amount = ${totalAmount} WHERE id = ${order.id}`
+    // Calculate total amount
+    let totalAmount = 0
+    for (const item of items) {
+      const menuItem = await db.menu_items.findUnique({
+        where: { id: item.menu_item_id },
+        select: { price: true, stock: true, is_available: true },
+      })
 
-    // Update table status
-    await sql`UPDATE tables SET status = 'occupied' WHERE id = ${table_id}`
+      if (!menuItem) {
+        return NextResponse.json({ error: `Menu item with ID ${item.menu_item_id} not found` }, { status: 404 })
+      }
 
-    // Commit transaction
-    await sql`COMMIT`
+      if (!menuItem.is_available) {
+        return NextResponse.json({ error: `Menu item with ID ${item.menu_item_id} is not available` }, { status: 400 })
+      }
 
-    // Send notification to kitchen
-    sendNotification("new_order", `New order #${order.id} from table ${table_number}`, {
-      order_id: order.id,
-      table_number,
-      customer_name,
+      if (menuItem.stock !== null && menuItem.stock < item.quantity) {
+        return NextResponse.json({ error: `Insufficient stock for menu item with ID ${item.menu_item_id}` }, { status: 400 })
+      }
+
+      totalAmount += Number(menuItem.price) * item.quantity
+    }
+
+    // Create the order
+    const order = await db.orders.create({
+      data: {
+        table_id: table_id || null,
+        customer_name: customer_name || null,
+        total_amount: totalAmount,
+        status: "pending",
+        payment_status: "unpaid",
+      },
     })
 
-    // Get the complete order with items
-    const completeOrder = await sql`SELECT * FROM orders WHERE id = ${order.id}`
-    const orderItems = await sql`
-      SELECT oi.*, mi.name as menu_name
-       FROM order_items oi
-       JOIN menu_items mi ON oi.menu_item_id = mi.id
-       WHERE oi.order_id = ${order.id}`
+    // Create order items
+    for (const item of items) {
+      const menuItem = await db.menu_items.findUnique({
+        where: { id: item.menu_item_id },
+        select: { price: true },
+      })
 
-    completeOrder[0].items = orderItems
+      if (menuItem) {
+        await db.order_items.create({
+          data: {
+            order_id: order.id,
+            menu_item_id: item.menu_item_id,
+            quantity: item.quantity,
+            price: Number(menuItem.price),
+            notes: item.notes || null,
+            status: "pending",
+          },
+        })
+
+        // Update stock if tracked
+        if (menuItem.stock !== null) {
+          await db.menu_items.update({
+            where: { id: item.menu_item_id },
+            data: {
+              stock: { decrement: item.quantity },
+            },
+          })
+        }
+      }
+    }
+
+    // Send notification
+    await sendNotification("new_order", `New order #${order.id} received`, { orderId: order.id })
+
+    // Fetch the complete order with relations
+    const completeOrder = await db.orders.findUnique({
+      where: { id: order.id },
+      include: {
+        tables: true,
+        order_items: {
+          include: {
+            menu_items: true,
+          },
+        },
+      },
+    })
 
     return NextResponse.json({
       message: "Order created successfully",
-      order: completeOrder[0],
+      order: completeOrder,
     })
   } catch (error) {
-    await sql`ROLLBACK`
     console.error("Error creating order:", error)
-    return NextResponse.json({ error: "Failed to create order" }, { status: 500 })
+    return NextResponse.json({ error: "Failed to create order", details: error instanceof Error ? error.message : String(error) }, { status: 500 })
+  }
+}
+
+// Update order status
+export async function PUT(request: NextRequest) {
+  try {
+    const { id, status, payment_status } = await request.json()
+
+    if (!id) {
+      return NextResponse.json({ error: "Order ID is required" }, { status: 400 })
+    }
+
+    const updatedOrder = await db.orders.update({
+      where: { id: Number(id) },
+      data: {
+        ...(status && { status }),
+        ...(payment_status && { payment_status }),
+        updated_at: new Date(),
+      },
+      include: {
+        tables: true,
+        order_items: {
+          include: {
+            menu_items: true,
+          },
+        },
+      },
+    })
+
+    // Send notification for status changes
+    if (status) {
+      await sendNotification("order_status_updated", `Order #${id} status updated to ${status}`, { orderId: id, status })
+    }
+
+    return NextResponse.json({
+      message: "Order updated successfully",
+      order: updatedOrder,
+    })
+  } catch (error) {
+    console.error("Error updating order:", error)
+    return NextResponse.json({ error: "Failed to update order", details: error instanceof Error ? error.message : String(error) }, { status: 500 })
   }
 }

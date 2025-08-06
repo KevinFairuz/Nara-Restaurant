@@ -1,4 +1,15 @@
-import { neon } from "@neondatabase/serverless"
+import { PrismaClient } from '@prisma/client'
 
-// Create a SQL client with the Neon connection string
-export const sql = neon(process.env.DATABASE_URL!)
+declare global {
+  // allow global `var` declarations
+  // eslint-disable-next-line no-var
+  var prisma: PrismaClient | undefined
+}
+
+export const db = 
+  global.prisma ||
+  new PrismaClient({
+    log: ['query', 'info', 'warn', 'error'],
+  })
+
+if (process.env.NODE_ENV !== 'production') global.prisma = db
